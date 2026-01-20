@@ -1,0 +1,281 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Bubble Wizard Prototype</title>
+  <style>
+    * { margin: 0; padding: 0; box-sizing: border-box; }
+    body { background: #1a1a2e; display: flex; justify-content: center; align-items: center; min-height: 100vh; }
+    canvas { display: block; }
+  </style>
+</head>
+<body>
+  <script src="https://cdn.jsdelivr.net/npm/phaser@3.60.0/dist/phaser.min.js"></script>
+  <script>
+    // ============ TUNING CONSTANTS ============
+    const CONFIG = {
+      PLAYER_SPEED: 200,
+      PLAYER_JUMP: -400,
+      PLAYER_SIZE: 24,
+
+      BUBBLE_RANGE: 150,
+      BUBBLE_LIFETIME: 5000,
+      BUBBLE_DRAIN_MULT: 3,
+      BUBBLE_SIZE: 40,
+      BUBBLE_FLY_SPEED: 400,
+      MAX_BUBBLES: 8,
+
+      WORLD_WIDTH: 600,
+      WORLD_HEIGHT: 500,
+      GROUND_HEIGHT: 40,
+      GOAL_HEIGHT: 60,
+      GOAL_Y: 80,
+    };
+
+    class BubbleWizard extends Phaser.Scene {
+      constructor() {
+        super('BubbleWizard');
+        this.bubbles = [];
+      }
+
+      create() {
+        this.ground = this.add.rectangle(
+          CONFIG.WORLD_WIDTH / 2,
+          CONFIG.WORLD_HEIGHT - CONFIG.GROUND_HEIGHT / 2,
+          CONFIG.WORLD_WIDTH,
+          CONFIG.GROUND_HEIGHT,
+          0x4a5568
+        );
+        this.physics.add.existing(this.ground, true);
+
+        this.goal = this.add.rectangle(CONFIG.WORLD_WIDTH / 2, CONFIG.GOAL_Y, 120, CONFIG.GOAL_HEIGHT, 0xffd700);
+        this.physics.add.existing(this.goal, true);
+        this.add.text(CONFIG.WORLD_WIDTH / 2, CONFIG.GOAL_Y, '★ GOAL ★', {
+          fontSize: '14px', color: '#1a1a2e', fontStyle: 'bold'
+        }).setOrigin(0.5);
+
+        this.player = this.add.container(100, CONFIG.WORLD_HEIGHT - CONFIG.GROUND_HEIGHT - CONFIG.PLAYER_SIZE);
+        const body = this.add.circle(0, 0, CONFIG.PLAYER_SIZE / 2, 0x7c3aed);
+        const hat = this.add.triangle(0, -CONFIG.PLAYER_SIZE / 2 - 8, -10, 10, 10, 10, 0, -12, 0x4c1d95);
+        this.player.add([body, hat]);
+        this.physics.add.existing(this.player);
+        this.player.body.setSize(CONFIG.PLAYER_SIZE, CONFIG.PLAYER_SIZE);
+        this.player.body.setOffset(-CONFIG.PLAYER_SIZE / 2, -CONFIG.PLAYER_SIZE / 2);
+        this.player.body.setCollideWorldBounds(true);
+
+        this.rangeCircle = this.add.graphics();
+
+        this.physics.add.collider(this.player, this.ground);
+        this.physics.add.collider(this.player, this.goal, () => this.winGame());
+
+        this.cursors = this.input.keyboard.createCursorKeys();
+        this.wasd = this.input.keyboard.addKeys('W,A,S,D');
+        this.input.on('pointerdown', (p) => this.tryPlaceBubble(p.x, p.y));
+
+        this.won = false;
+
+        this.add.text(10, 10, 'Arrow keys / WASD: Move & Jump\nClick: Place bubble platform', {
+          fontSize: '12px', color: '#a0aec0'
+        });
+
+        this.bubbleCountText = this.add.text(CONFIG.WORLD_WIDTH - 10, 10, '', {
+          fontSize: '12px', color: '#63b3ed'
+        }).setOrigin(1, 0);
+      }
+
+      tryPlaceBubble(x, y) {
+        if (this.won) return;
+
+        const px = this.player.x;
+        const py = this.player.y;
+        const dist = Phaser.Math.Distance.Between(px, py, x, y);
+
+        if (dist > CONFIG.BUBBLE_RANGE) {
+          this.flashRange();
+          return;
+        }
+
+        if (this.bubbles.length >= CONFIG.MAX_BUBBLES) {
+          this.popBubble(this.bubbles[0]);
+        }
+
+        this.createBubble(px, py, x, y);
+      }
+
+      createBubble(fromX, fromY, toX, toY) {
+        const bubble = {
+          container: this.add.container(fromX, fromY),
+          targetX: toX,
+          targetY: toY,
+          settled: false,
+          life: CONFIG.BUBBLE_LIFETIME,
+          maxLife: CONFIG.BUBBLE_LIFETIME,
+          radius: CONFIG.BUBBLE_SIZE / 2,
+          platformBody: null,
+          wobbleTime: 0,
+        };
+
+        const gfx = this.add.graphics();
+        gfx.fillStyle(0x63b3ed, 0.6);
+        gfx.fillCircle(0, 0, bubble.radius);
+        gfx.lineStyle(2, 0x90cdf4);
+        gfx.strokeCircle(0, 0, bubble.radius);
+        bubble.gfx = gfx;
+
+        const hpBg = this.add.rectangle(0, -bubble.radius - 8, CONFIG.BUBBLE_SIZE, 6, 0x2d3748);
+        const hpFill = this.add.rectangle(0, -bubble.radius - 8, CONFIG.BUBBLE_SIZE, 6, 0x48bb78);
+        hpFill.setOrigin(0.5, 0.5);
+        bubble.hpFill = hpFill;
+
+        bubble.container.add([gfx, hpBg, hpFill]);
+        this.bubbles.push(bubble);
+      }
+
+      popBubble(bubble) {
+        const idx = this.bubbles.indexOf(bubble);
+        if (idx === -1) return;
+
+        const pop = this.add.circle(bubble.container.x, bubble.container.y, bubble.radius, 0x63b3ed, 0.5).setAlpha(0.8);
+        this.tweens.add({
+          targets: pop,
+          alpha: 0,
+          scale: 1.5,
+          duration: 200,
+          onComplete: () => pop.destroy()
+        });
+
+        if (bubble.platformBody) bubble.platformBody.destroy();
+        bubble.container.destroy();
+        this.bubbles.splice(idx, 1);
+      }
+
+      flashRange() {
+        this.rangeCircle.lineStyle(3, 0xfc8181);
+        this.rangeCircle.strokeCircle(this.player.x, this.player.y, CONFIG.BUBBLE_RANGE);
+        this.time.delayedCall(150, () => this.rangeCircle.clear());
+      }
+
+      update(time, delta) {
+        if (this.won) return;
+
+        const body = this.player.body;
+        const left = this.cursors.left.isDown || this.wasd.A.isDown;
+        const right = this.cursors.right.isDown || this.wasd.D.isDown;
+        const jump = this.cursors.up.isDown || this.wasd.W.isDown || this.cursors.space.isDown;
+
+        if (left) body.setVelocityX(-CONFIG.PLAYER_SPEED);
+        else if (right) body.setVelocityX(CONFIG.PLAYER_SPEED);
+        else body.setVelocityX(0);
+
+        if (jump && body.blocked.down) body.setVelocityY(CONFIG.PLAYER_JUMP);
+
+        this.rangeCircle.clear();
+        this.rangeCircle.lineStyle(1, 0x4a5568, 0.5);
+        this.drawDashedCircle(this.rangeCircle, this.player.x, this.player.y, CONFIG.BUBBLE_RANGE);
+
+        const playerBottom = this.player.y + CONFIG.PLAYER_SIZE / 2;
+        const playerLeft = this.player.x - CONFIG.PLAYER_SIZE / 2;
+        const playerRight = this.player.x + CONFIG.PLAYER_SIZE / 2;
+
+        for (let i = this.bubbles.length - 1; i >= 0; i--) {
+          const b = this.bubbles[i];
+
+          if (!b.settled) {
+            const dx = b.targetX - b.container.x;
+            const dy = b.targetY - b.container.y;
+            const dist = Math.sqrt(dx * dx + dy * dy);
+
+            if (dist < 5) {
+              b.settled = true;
+              b.container.x = b.targetX;
+              b.container.y = b.targetY;
+
+              const plat = this.add.rectangle(b.targetX, b.targetY - b.radius + 5, CONFIG.BUBBLE_SIZE, 10, 0x000000, 0);
+              this.physics.add.existing(plat, true);
+              this.physics.add.collider(this.player, plat);
+              b.platformBody = plat;
+            } else {
+              const speed = CONFIG.BUBBLE_FLY_SPEED * (delta / 1000);
+              b.container.x += (dx / dist) * speed;
+              b.container.y += (dy / dist) * speed;
+            }
+          } else {
+            const onTop =
+              playerBottom >= b.container.y - b.radius - 5 &&
+              playerBottom <= b.container.y - b.radius + 15 &&
+              playerRight > b.container.x - b.radius &&
+              playerLeft < b.container.x + b.radius &&
+              this.player.body.blocked.down;
+
+            const drainRate = onTop ? CONFIG.BUBBLE_DRAIN_MULT : 1;
+            b.life -= delta * drainRate;
+
+            const lifeRatio = Math.max(0, b.life / b.maxLife);
+            b.hpFill.setScale(lifeRatio, 1);
+            b.hpFill.setFillStyle(lifeRatio > 0.3 ? 0x48bb78 : 0xf56565);
+
+            const shrink = 0.5 + lifeRatio * 0.5;
+            b.gfx.setScale(shrink);
+
+            if (lifeRatio < 0.3) {
+              b.wobbleTime += delta * 0.02;
+              b.container.x = b.targetX + Math.sin(b.wobbleTime) * 3;
+            } else {
+              b.container.x = b.targetX;
+            }
+
+            if (b.platformBody) {
+              b.platformBody.x = b.container.x;
+              b.platformBody.body.updateFromGameObject();
+            }
+
+            if (b.life <= 0) this.popBubble(b);
+          }
+        }
+
+        this.bubbleCountText.setText(`Bubbles: ${this.bubbles.length}/${CONFIG.MAX_BUBBLES}`);
+      }
+
+      drawDashedCircle(graphics, cx, cy, radius) {
+        const segments = 24;
+        const dashRatio = 0.6;
+        for (let i = 0; i < segments; i++) {
+          const a1 = (i / segments) * Math.PI * 2;
+          const a2 = ((i + dashRatio) / segments) * Math.PI * 2;
+          graphics.beginPath();
+          graphics.arc(cx, cy, radius, a1, a2);
+          graphics.strokePath();
+        }
+      }
+
+      winGame() {
+        if (this.won) return;
+        this.won = true;
+
+        this.add.rectangle(CONFIG.WORLD_WIDTH / 2, CONFIG.WORLD_HEIGHT / 2, 300, 100, 0x1a1a2e, 0.9);
+        this.add.text(CONFIG.WORLD_WIDTH / 2, CONFIG.WORLD_HEIGHT / 2 - 15, '★ YOU REACHED THE GOAL! ★', {
+          fontSize: '18px', color: '#ffd700', fontStyle: 'bold'
+        }).setOrigin(0.5);
+        this.add.text(CONFIG.WORLD_WIDTH / 2, CONFIG.WORLD_HEIGHT / 2 + 15, 'Click to restart', {
+          fontSize: '14px', color: '#a0aec0'
+        }).setOrigin(0.5);
+
+        this.input.once('pointerdown', () => {
+          this.bubbles = [];
+          this.scene.restart();
+        });
+      }
+    }
+
+    new Phaser.Game({
+      type: Phaser.AUTO,
+      width: CONFIG.WORLD_WIDTH,
+      height: CONFIG.WORLD_HEIGHT,
+      backgroundColor: '#1a1a2e',
+      physics: { default: 'arcade', arcade: { gravity: { y: 800 }, debug: false } },
+      scene: BubbleWizard
+    });
+  </script>
+</body>
+</html>
